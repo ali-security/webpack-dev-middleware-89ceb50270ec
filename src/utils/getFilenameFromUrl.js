@@ -6,9 +6,33 @@ import mem from "mem";
 
 import getPaths from "./getPaths";
 
-const memoizedParse = mem(parse);
+/**
+ * decodeURIComponent.
+ *
+ * Allows V8 to only deoptimize this fn instead of all of send().
+ *
+ * @param {string} input
+ * @returns {string}
+ */
 
-export default function getFilenameFromUrl(context, url) {
+function decode(input) {
+  return querystring.unescape(input);
+}
+
+// The `pathname` is decoded only once, when the parsed url is put into the cache
+const memoizedParse = mem((url, parseQueryString, slashesDenoteHost) => {
+  const value = parse(url, parseQueryString, slashesDenoteHost);
+
+  if (value.pathname) {
+    value.pathname = decode(value.pathname);
+  }
+
+  return value;
+});
+
+const UP_PATH_REGEXP = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+
+export default function getFilenameFromUrl(context, url, extra = {}) {
   const { options } = context;
   const paths = getPaths(context);
 
@@ -37,21 +61,34 @@ export default function getFilenameFromUrl(context, url) {
       continue;
     }
 
-    if (
-      urlObject.pathname &&
-      urlObject.pathname.startsWith(publicPathObject.pathname)
-    ) {
-      filename = outputPath;
+    const { pathname } = urlObject;
+    const { pathname: publicPathPathname } = publicPathObject;
+
+    if (pathname && pathname.startsWith(publicPathPathname)) {
+      // Null byte(s)
+      if (pathname.includes("\0")) {
+        // eslint-disable-next-line no-param-reassign
+        extra.errorCode = 400;
+
+        return;
+      }
+
+      // ".." is malicious
+      if (UP_PATH_REGEXP.test(path.normalize(`./${pathname}`))) {
+        // eslint-disable-next-line no-param-reassign
+        extra.errorCode = 403;
+
+        return;
+      }
 
       // Strip the `pathname` property from the `publicPath` option from the start of requested url
       // `/complex/foo.js` => `foo.js`
-      const pathname = urlObject.pathname.substr(
-        publicPathObject.pathname.length
+      // and add outputPath
+      // `foo.js` => `/home/user/my-project/dist/foo.js`
+      filename = path.join(
+        outputPath,
+        pathname.substr(publicPathPathname.length)
       );
-
-      if (pathname) {
-        filename = path.join(outputPath, querystring.unescape(pathname));
-      }
 
       let fsStats;
 

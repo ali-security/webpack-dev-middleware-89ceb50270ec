@@ -96,6 +96,15 @@ describe.each([
             path.resolve(outputPath, "image.svg"),
             "svg image"
           );
+          instance.context.outputFileSystem.writeFileSync(
+            path.resolve(outputPath, "image image.svg"),
+            "svg image"
+          );
+          // File outside of the `output.path` directory, must never be served
+          instance.context.outputFileSystem.writeFileSync(
+            path.resolve(outputPath, "../basic-test-secret.txt"),
+            "top secret"
+          );
           instance.context.outputFileSystem.mkdirSync(
             path.resolve(outputPath, "directory/nested-directory"),
             { recursive: true }
@@ -170,6 +179,30 @@ describe.each([
 
           request(app)
             .get("/image.svg")
+            .expect("Content-Length", fileData.byteLength.toString())
+            .expect("Content-Type", "image/svg+xml")
+            .expect(200, fileData, done);
+        });
+
+        it('should return the "200" code for the "GET" request to the "image.svg" file with "/../"', (done) => {
+          const fileData = instance.context.outputFileSystem.readFileSync(
+            path.resolve(outputPath, "image.svg")
+          );
+
+          request(app)
+            .get("/public/../image.svg")
+            .expect("Content-Length", fileData.byteLength.toString())
+            .expect("Content-Type", "image/svg+xml")
+            .expect(200, fileData, done);
+        });
+
+        it('should return the "200" code for the "GET" request to the "image.svg" file with "/../../../"', (done) => {
+          const fileData = instance.context.outputFileSystem.readFileSync(
+            path.resolve(outputPath, "image.svg")
+          );
+
+          request(app)
+            .get("/public/assets/images/../../../image.svg")
             .expect("Content-Length", fileData.byteLength.toString())
             .expect("Content-Type", "image/svg+xml")
             .expect(200, fileData, done);
@@ -286,6 +319,112 @@ describe.each([
             .get("/unknown")
             .expect("Content-Length", fileData.byteLength.toString())
             .expect(200, done);
+        });
+
+        it('should return the "200" code for the "GET" request to the "image image.svg" file', (done) => {
+          const fileData = instance.context.outputFileSystem.readFileSync(
+            path.resolve(outputPath, "image image.svg")
+          );
+
+          request(app)
+            .get("/image image.svg")
+            .expect("Content-Length", fileData.byteLength.toString())
+            .expect("Content-Type", "image/svg+xml")
+            .expect(200, fileData, done);
+        });
+
+        it('should return the "404" code for the "GET" request to the "%FF" file', (done) => {
+          request(app)
+            .get("/%FF")
+            .expect("Content-Type", "text/html; charset=utf-8")
+            .expect(404, done);
+        });
+
+        it('should return the "403" code for the "GET" request to the file above root with encoded "/"', (done) => {
+          request(app)
+            .get("/..%2fbasic-test-secret.txt")
+            .expect("Content-Type", "text/html; charset=utf-8")
+            .expect(
+              403,
+              "<!DOCTYPE html>\n" +
+                '<html lang="en">\n' +
+                "<head>\n" +
+                '<meta charset="utf-8">\n' +
+                "<title>Error</title>\n" +
+                "</head>\n" +
+                "<body>\n" +
+                "<pre>Forbidden</pre>\n" +
+                "</body>\n" +
+                "</html>",
+              done
+            );
+        });
+
+        it('should return the "403" code for the "GET" request to the file above root with encoded "."', (done) => {
+          request(app)
+            .get("/%2e%2e/basic-test-secret.txt")
+            .expect("Content-Type", "text/html; charset=utf-8")
+            .expect(403, (error, res) => {
+              if (error) {
+                return done(error);
+              }
+
+              expect(res.text).not.toContain("top secret");
+
+              return done();
+            });
+        });
+
+        it('should return the "403" code for the "GET" request to the file above root from the nested directory', (done) => {
+          request(app)
+            .get("/directory/..%2f..%2fbasic-test-secret.txt")
+            .expect("Content-Type", "text/html; charset=utf-8")
+            .expect(403, (error, res) => {
+              if (error) {
+                return done(error);
+              }
+
+              expect(res.text).not.toContain("top secret");
+
+              return done();
+            });
+        });
+
+        it('should return the "403" code for the "HEAD" request to the file above root', (done) => {
+          request(app)
+            .head("/..%2fbasic-test-secret.txt")
+            .expect("Content-Type", "text/html; charset=utf-8")
+            .expect(403, done);
+        });
+
+        it('should not return the file above root for the "GET" request with encoded "\\"', (done) => {
+          request(app)
+            .get("/..%5cbasic-test-secret.txt")
+            .end((error, res) => {
+              if (error) {
+                return done(error);
+              }
+
+              expect(res.statusCode).not.toEqual(200);
+              expect(res.text).not.toContain("top secret");
+
+              return done();
+            });
+        });
+
+        it('should return the "400" code for the "GET" request with the null byte', (done) => {
+          request(app)
+            .get("/image.svg%00.js")
+            .expect("Content-Type", "text/html; charset=utf-8")
+            .expect(400, (error, res) => {
+              if (error) {
+                return done(error);
+              }
+
+              expect(res.text).toContain("<pre>Bad Request</pre>");
+
+              return done();
+            });
         });
       });
 
@@ -1927,6 +2066,7 @@ describe.each([
             output: {
               filename: "bundle.js",
               path: path.resolve(__dirname, "./outputs/write-to-disk-true"),
+              publicPath: "/public/",
             },
           });
 
@@ -1948,7 +2088,7 @@ describe.each([
 
         it("should find the bundle file on disk", (done) => {
           request(app)
-            .get("/bundle.js")
+            .get("/public/bundle.js")
             .expect(200, (error) => {
               if (error) {
                 return done(error);
@@ -1981,6 +2121,26 @@ describe.each([
                 }
               );
             });
+        });
+
+        it("should not allow to get files above root", (done) => {
+          request(app)
+            .get("/public/..%2f../middleware.test.js")
+            .expect("Content-Type", "text/html; charset=utf-8")
+            .expect(
+              403,
+              `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Error</title>
+</head>
+<body>
+<pre>Forbidden</pre>
+</body>
+</html>`,
+              done
+            );
         });
       });
 
