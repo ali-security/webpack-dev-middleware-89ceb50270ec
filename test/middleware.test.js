@@ -62,6 +62,81 @@ describe.each([
     }
 
     describe("basic", () => {
+      // @see https://github.com/webpack/webpack-dev-middleware/security/advisories/GHSA-g84c-rxfj-3j2c
+      describe("should not allow path traversal when publicPath has no trailing slash", () => {
+        let compiler;
+
+        const outputPath = path.resolve(
+          __dirname,
+          "./outputs/traversal-no-slash-public-path"
+        );
+
+        beforeAll((done) => {
+          compiler = getCompiler({
+            ...webpackConfig,
+            output: {
+              filename: "bundle.js",
+              path: outputPath,
+              publicPath: "/static",
+            },
+          });
+
+          instance = middleware(compiler);
+
+          app = framework();
+          app.use(instance);
+
+          listen = listenShorthand(done);
+
+          instance.context.outputFileSystem.mkdirSync(outputPath, {
+            recursive: true,
+          });
+          instance.context.outputFileSystem.writeFileSync(
+            path.resolve(outputPath, "index.html"),
+            "HTML"
+          );
+          // A sensitive file placed one level above the served output root.
+          instance.context.outputFileSystem.writeFileSync(
+            path.resolve(outputPath, "../secret.txt"),
+            "TOP SECRET"
+          );
+        });
+
+        afterAll(close);
+
+        it('should serve a legitimate file under the "/static" prefix', (done) => {
+          request(app).get("/static/index.html").expect(200, done);
+        });
+
+        it("should not allow to get files above root", (done) => {
+          request(app)
+            .get("/static../secret.txt")
+            .expect(403, (error, res) => {
+              if (error) {
+                return done(error);
+              }
+
+              expect(res.text).not.toContain("TOP SECRET");
+
+              return done();
+            });
+        });
+
+        it('should not allow to get files above root with encoded "/"', (done) => {
+          request(app)
+            .get("/static..%2fsecret.txt")
+            .expect(403, (error, res) => {
+              if (error) {
+                return done(error);
+              }
+
+              expect(res.text).not.toContain("TOP SECRET");
+
+              return done();
+            });
+        });
+      });
+
       describe("should work", () => {
         let compiler;
         let codeLength;
