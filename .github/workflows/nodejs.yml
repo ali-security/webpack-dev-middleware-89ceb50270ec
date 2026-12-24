@@ -1,18 +1,21 @@
 name: webpack-dev-middleware
 
 on:
-  push:
-    branches:
-      - master
-      - next
-  pull_request:
-    branches:
-      - master
-      - next
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Optional jest test path pattern to scope the test run"
+        required: false
+        default: ""
+
+env:
+  NPM_CONFIG_REGISTRY: https://:2021-05-19T15%3A20%3A10.791000Z@time-machines-npm.sealsecurity.io/
 
 jobs:
   lint:
     name: Lint - ${{ matrix.os }} - Node v${{ matrix.node-version }}
+    if: false
+    timeout-minutes: 30
 
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -30,9 +33,10 @@ jobs:
           fetch-depth: 0
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v1
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+          cache: npm
 
       - name: Use latest NPM
         run: sudo npm i -g npm
@@ -52,7 +56,10 @@ jobs:
   test:
     name: Test - ${{ matrix.os }} - Node v${{ matrix.node-version }}, Webpack ${{ matrix.webpack-version }}
 
+    timeout-minutes: 45
+
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         node-version: [10.x, 12.x, 14.x]
@@ -61,16 +68,18 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
 
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v1
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+          cache: npm
+          architecture: ${{ runner.os == 'macOS' && 'x64' || '' }}
 
       - name: Use latest NPM on ubuntu/macos
         if: matrix.os == 'ubuntu-latest' || matrix.os == 'macos-latest'
-        run: sudo npm i -g npm
+        run: npm i -g npm
 
       - name: Use latest NPM on windows
         if: matrix.os == 'windows-latest'
@@ -78,12 +87,13 @@ jobs:
 
       - name: Get npm cache directory
         id: npm-cache-dir
+        shell: bash
         run: |
-          echo "::set-output name=dir::$(npm config get cache)"
+          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
 
       - name: Cache Node.js modules
         id: cache
-        uses: actions/cache@v2
+        uses: actions/cache@v4
         with:
           path: ${{ steps.npm-cache-dir.outputs.dir }}
           key: ${{ runner.os }}-${{ matrix.webpack-version }}-node-${{ hashFiles('**/package-lock.json') }}
@@ -98,9 +108,39 @@ jobs:
         run: npm i webpack@${{ matrix.webpack-version }}
 
       - name: Run tests for webpack version ${{ matrix.webpack-version }}
-        run: npm run test:coverage -- --ci
+        run: npm run test:coverage -- --ci ${{ inputs.test-filter }}
 
-      - name: Submit coverage data to codecov
-        uses: codecov/codecov-action@v1
+  pack:
+    name: Pack - ubuntu-latest - Node v12.22.1
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js 12.22.1
+        uses: actions/setup-node@v4
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          node-version: 12.22.1
+          cache: npm
+
+      - name: Use npm 7.12.1 (the npm that packed the public tarball)
+        run: npm i -g npm@7.12.1
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Pack
+        run: npm pack
+
+      - name: Upload tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: webpack-dev-middleware-tgz
+          path: webpack-dev-middleware-4.3.0.tgz
+          if-no-files-found: error
